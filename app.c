@@ -630,6 +630,54 @@ static void pattern_commit(void)
     ui.redraw = 1;
 }
 
+/* MIDI CC, the same scheme in every swtdr34mz FM-1 firmware: the four knobs of each page, in the pages' order, from
+ * CC 20 up - SOUND's on 20-23, ENGINE's on 24-27 and so on; 0..127 spread over the knob's range (a knob of choices: its
+ * choices, evenly). The instrument's pages are the picked instrument's. PROGRAM CHANGE picks the pattern. They come in
+ * on the tick (an interrupt) and are done in app_frame. */
+#define CC_FIRST 20
+#define CQ 32
+static volatile uint32_t cq[CQ], cq_w, cq_r;
+static void cc_in(uint32_t n, uint32_t v)
+{
+    const macro_t *mc;
+    uint8_t was = ui.page;
+    int pg, k;
+    int32_t x;
+    if (n < CC_FIRST || n >= CC_FIRST + 4u * NPAGES)
+        return;
+    pg = (int)(n - CC_FIRST) / 4;
+    k = (int)(n - CC_FIRST) % 4;
+    ui.page = (uint8_t)pg;
+    mc = page_knob(k);
+    if (knob_chooses(k))
+        x = mc->centre[((int32_t)v * (mc->nzones - 1) + 63) / 127];
+    else
+        x = ((int32_t)v * val_of_pos(mc, pos_max(mc)) + 63) / 127;
+    if (x != knob_val(k)) {
+        knob_store(k, x);
+        dirty();
+    }
+    ui.page = was;
+    if (pg == was) {
+        knobs_sync();
+        ui.knob_at[k] = plat_ms();
+    }
+    ui.redraw = 1;
+}
+static void cc_queue(void)
+{
+    while (cq_r != cq_w) {
+        uint32_t q = cq[cq_r % CQ], n = q >> 16 & 0x7Fu;
+        cq_r++;
+        if ((q >> 8 & 0xF0u) == 0xB0u)
+            cc_in(n, q >> 24 & 0x7Fu);
+        else if (n < NPATTERNS && n != set.cur) {
+            ui.browse = (int8_t)n;
+            pattern_commit();
+        }
+    }
+}
+
 static void button(uint32_t i)
 {
     switch (i) {
@@ -888,6 +936,9 @@ void app_tick(void)
             eng_ext_start(st == 0xFBu);
         } else if (st == 0xFCu) {
             eng_ext_stop();
+        } else if (((st & 0xF0u) == 0xB0u && d1 >= CC_FIRST && d1 < CC_FIRST + 4u * NPAGES) || (st & 0xF0u) == 0xC0u) {
+            if (cq_w - cq_r < CQ)        /* the knobs (CC 20 up), PROGRAM CHANGE: for app_frame */
+                cq[cq_w++ % CQ] = pkt;
         } else if ((st & 0xF0u) == 0x90u && d2 && d1 >= 36u && d1 < 36u + NINST) {
             eng_hit((int)(d1 - 36u), 0.3f + 0.7f * (float)d2 / 127.0f);
             note_seen = 1;
@@ -1731,6 +1782,7 @@ void app_frame(void)
         return;
     }
     input();
+    cc_queue();                          /* MIDI CC / PROGRAM CHANGE */
     lights();
     if (ann_on() && ann_where()) {
         char t[64] = "COLLAPSE. ";
@@ -1783,6 +1835,18 @@ void app_backup_restored(void)
 #ifdef PLAT_HOST
 int app_expect(const char *what, int *got)
 {
+    if (!strcmp(what, "pattern")) {
+        *got = set.cur;
+        return 1;
+    }
+    if (!strcmp(what, "drive")) {
+        *got = PT.drive;
+        return 1;
+    }
+    if (!strncmp(what, "exc", 3) && what[3] >= '0' && what[3] <= '3') {
+        *got = TR.exc[what[3] - '0'];
+        return 1;
+    }
     if (!strcmp(what, "steps"))          /* the picked instrument's, steps 1-32 */
         *got = (int)TR.steps[0];
     else if (!strcmp(what, "steps2"))    /* 33-64 */
