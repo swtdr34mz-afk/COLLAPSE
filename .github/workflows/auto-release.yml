@@ -1,0 +1,38 @@
+# The release by itself: when a merge into main changes VERSION (and there is no release of that version yet), this
+# tags it, makes the release (the notes: README's "## vX.Y.Z" part) and starts the firmware build on the tag, which
+# puts the .fwsc into the release. The website then shows it and posts it to Discord by itself (its pages workflow).
+# So for a release: raise VERSION and add the "## vX.Y.Z: ..." part to README in the pull request. Nothing else.
+name: auto release
+on:
+  push:
+    branches: [main]
+    paths: ['VERSION']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: "VERSION -> tag, release, build"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(tr -d ' \r\n' < VERSION); v=${v#v}; v=${v#.}
+          [ -n "$v" ] || { echo "VERSION is empty"; exit 1; }
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is out already"; exit 0; fi
+          awk -v v="v$v" '/^## / { on = (index($2, v) == 1 && (length($2) == length(v) || substr($2, length(v) + 1, 1) == ":")); next } on' README.md > notes.md || true
+          [ -s notes.md ] || echo "Version $v" > notes.md
+          title=$(sed -n 's/^title *= *"\(.*\)".*/\1/p' fm1.toml | head -1)
+          gh release create "v$v" --target "$(git rev-parse HEAD)" --title "${title:-$(gh repo view --json name -q .name)} $v" --notes-file notes.md
+          gh workflow run build.yml --ref "v$v"

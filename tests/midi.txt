@@ -1,0 +1,21 @@
+# MIDI CC and PROGRAM CHANGE (the scheme of every swtdr34mz FM-1 firmware: CC 20-23 the first page's knobs, then 4 a page)
+#   build/host/collapse_host tests/midi.txt build/host
+wait 3000
+expect pattern 0
+midi C0 02 00
+wait 50
+expect pattern 2
+midi C0 00 00
+wait 50
+expect pattern 0
+# EXCITE (the third page, the picked instrument's): CC 28 its first knob, a knob of choices (their centres)
+midi B0 1C 00
+wait 50
+expect exc0 10
+midi B0 1C 7F
+wait 50
+expect exc0 116
+# FX (the fifth page): CC 36 DRIVE
+midi B0 24 40
+wait 50
+expect drive 64
