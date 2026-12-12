@@ -8,6 +8,7 @@
 # itself (tag, title, text from RELEASE_NOTES.md, the .fwsc attached): raise VERSION in a pull request, merge, done.
 name: Build firmware
 on:
+  pull_request:                 # a pull request builds too: when it is green, automerge.yml merges it
   push:
     branches: [main]
     tags: ['v*']

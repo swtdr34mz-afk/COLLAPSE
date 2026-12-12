@@ -1,0 +1,50 @@
+# Auto-merge: a pull request from this repository merges by itself as soon as its firmware build is green - nobody needs
+# to watch it. Not merged: a draft, a PR with the label 'hold', a PR from a fork, a red build. After the merge the branch
+# is deleted and 'auto release' starts (a merge made here starts no push workflows by itself): with a raised VERSION it
+# tags, releases and builds the .fwsc into the release.
+name: automerge
+on:
+  pull_request:
+    types: [unlabeled]
+  workflow_run:
+    workflows: ["Build firmware"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  merge:
+    # (also when the label 'hold' comes off a PR whose build is already green: nothing else would start the merge then)
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'pull_request' && github.event.action == 'unlabeled' && github.event.label.name == 'hold' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    concurrency: automerge-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+    steps:
+      - name: merge when green
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          R=$GITHUB_REPOSITORY
+          if [ -z "$RUN" ]; then   # ('hold' taken off: the newest green build of this head)
+            RUN=$(gh api "repos/$R/actions/runs?head_sha=$SHA&event=pull_request&per_page=20" --jq '[.workflow_runs[] | select(.name == "Build firmware" and .conclusion == "success")] | first | .id // empty')
+            [ -n "$RUN" ] || { echo "no green build of $SHA yet: the build's end will merge it"; exit 0; }
+          fi
+          pr=$(gh api "repos/$R/commits/$SHA/pulls" --jq "[.[] | select(.state == \"open\" and .head.sha == \"$SHA\" and .head.repo.full_name == \"$R\")] | first | .number // empty")
+          [ -n "$pr" ] || { echo "no open PR of this repo with head $SHA"; exit 0; }
+          info=$(gh api "repos/$R/pulls/$pr" --jq '[.draft, ([.labels[].name] | index("hold") != null), .head.ref] | @tsv')
+          read -r draft hold branch <<< "$info"
+          [ "$draft" = false ] || { echo "#$pr is a draft"; exit 0; }
+          [ "$hold" = false ] || { echo "#$pr has the label hold"; exit 0; }
+          gh api -X PUT "repos/$R/pulls/$pr/merge" -f merge_method=merge -f sha="$SHA" --jq .message
+          gh api -X DELETE "repos/$R/git/refs/heads/$branch" --silent || true
+          if [ -f .github/workflows/auto-release.yml ] || gh api "repos/$R/contents/.github/workflows/auto-release.yml" --silent 2>/dev/null; then
+            gh workflow run auto-release.yml -R "$R" --ref main
+          fi
