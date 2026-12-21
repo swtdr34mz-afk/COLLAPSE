@@ -46,5 +46,6 @@ jobs:
           gh api -X PUT "repos/$R/pulls/$pr/merge" -f merge_method=merge -f sha="$SHA" --jq .message
           gh api -X DELETE "repos/$R/git/refs/heads/$branch" --silent || true
           if [ -f .github/workflows/auto-release.yml ] || gh api "repos/$R/contents/.github/workflows/auto-release.yml" --silent 2>/dev/null; then
-            gh workflow run auto-release.yml -R "$R" --ref main
+            # the release start can fail on a hiccup of the GitHub API (21.12.2026): try it a few times
+            ok=; for t in 1 2 3 4; do gh workflow run auto-release.yml -R "$R" --ref main && { ok=1; break; }; echo "dispatch of the release failed, try $t"; sleep 15; done; [ -n "$ok" ]
           fi
